@@ -224,6 +224,35 @@ Detayli manuel public booking testleri icin:
 
 ## Rollback Notes
 
+### 2026-12-02 Güvenlik Güncellemesi
+
+Bu sürüm uygulama ve veritabanı değişikliklerini birlikte gerektirir. Sadece deploy veya sadece migration yeterli değildir.
+
+1. Önce izole test projesinde mevcut migration sırasının ardından `20261202_booking_security.sql` ve `20261202_notification_reliability.sql` dosyalarını bu sırayla uygulayın.
+2. Production geçişini kısa, kontrollü bir bakım aralığında yapın. Cron'u duraklatın ve çalışan worker'ın bitmesini bekleyin. Public booking linklerini bu aralıkta test kullanıcılarına açmayın.
+3. Aynı iki migration'ı production'a uygulayın, hemen ardından bu sürümü deploy edin. Eski public booking API'si yeni RPC izinleriyle çalışmaz; sıfır kesintili geçiş varsayılmamalıdır.
+4. `RESEND_API_KEY`, `BOOKING_RATE_LIMIT_SECRET`, Turnstile anahtarları ve `CRON_SECRET` server ortamında bulunmalı. Yeni env gerekmiyor; güçlü, rastgele mevcut booking secret kodları HMAC ile korur. Değiştirilirse bekleyen doğrulama kodları geçersiz olur.
+5. Kontrollü adresle TR/EN public booking testi yapın: kod gönderme, yanlış kod, süresi dolmuş kod, doğru kod, aynı kodun tekrar kullanımı. Başka kişinin telefonuyla farklı e-posta verildiğinde kayıt eşleşmemeli.
+6. Admin/customer randevu oluşturma ve iptali, çalışma saatleri dışında doğrudan INSERT reddi, iki farklı organization ve aynı slot yarış testlerini test projesinde doğrulayın.
+7. Randevuyu taşıyın: pending reminder zamanı değişmeli. Önceden gönderilen reminder tekrar gönderilmez. Bildirim işlemdeyken tarih/müşteri değiştirme 409 dönebilir; işlem sonrası tekrar deneyin. İptal/lifecycle işlemleri engellenmez.
+8. Cron'u mevcut beş dakikalık takvimle yeniden açın. Worker çağrı başına 5 kayıt alır. Geçici hata sonrası tek retry vardır; 10 dakikayı aşan processing kayıtları sonraki cron'da `non_retryable:worker_interrupted` ile failed kapanır. Sonucu belirsiz gönderimler otomatik tekrar gönderilmez.
+9. `notification_finalize_failed`, 503 cevapları ve PostgreSQL `notification_log_insert_failed` uyarıları için operasyonel izleme yapın. Veritabanı kesintisinde anında finalizasyon garanti edilemez; kurtarma için sonraki başarılı cron çağrısı gerekir.
+10. Daha önce paylaşılmış gerçek anahtar/şifreleri ilgili sağlayıcılarda yenileyin; bunlar bu kod değişikliğiyle otomatik döndürülmez. Supabase public signup/CAPTCHA ayarlarını ve canlı RLS policy'lerini ayrıca kontrol edin.
+
+Yeni migration'lar tekrar çalıştırılabilir. Güvenlik grant'larını geri açarak rollback yapmayın; bu sürümden önceki uygulamaya tek başına rollback public booking'i bozabilir.
+
+Yerel SQL testleri canlı veritabanına bağlanmadan PGlite ile çalıştırılabilir. PGlite uygulama bağımlılığı değildir:
+
+```powershell
+npm.cmd install --prefix "$env:TEMP/artexo-security-pg" --no-audit --no-fund @electric-sql/pglite
+node scripts/test-security-migrations.mjs "$env:TEMP/artexo-security-pg/node_modules/@electric-sql/pglite/dist/index.js"
+npm.cmd run test:booking
+npm.cmd run lint
+npm.cmd run build
+```
+
+Bu bellek içi testler canlı Supabase'in tüm policy/extension yapılandırmasını veya gerçek paralel bağlantı yarışını doğrulamaz; test projesindeki entegrasyon testlerinin yerine geçmez.
+
 - Destructive SQL veya production reset onerilmez.
 - Sorunlu deploy icin once Vercel'de onceki basarili deployment'a rollback yapin.
 - Migration uygulanmis ve geri alinmasi gerekiyorsa, once veri etkisini degerlendirin; tablo/kolon silme gibi destructive adimlari dogrudan uygulamayin.

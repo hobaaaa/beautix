@@ -72,6 +72,8 @@ export function ResetPasswordContent({ locale }: { locale?: Locale }) {
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(window.location.search);
+    // Read the browser-only recovery URL after hydration, not during SSR.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setReturnPath(normalizeLoginReturnPath(params.get("next")));
 
     if (params.get("error")) {

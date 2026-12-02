@@ -94,6 +94,8 @@ export function AppointmentCreateDialog({
 
   useEffect(() => {
     if (isOpen) {
+      // Reinitialize the draft when an external appointment/dialog selection changes.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setValues(getInitialValues(defaultDate, appointment));
       setError(null);
       setSlotError(null);
@@ -109,6 +111,8 @@ export function AppointmentCreateDialog({
   );
 
   useEffect(() => {
+    // Server-refreshed service mappings can invalidate the current staff selection.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setValues((current) => {
       if (!current.appointment_type_id) {
         return current.staff_id ? { ...current, staff_id: "" } : current;
@@ -137,6 +141,8 @@ export function AppointmentCreateDialog({
       !values.appointment_type_id ||
       !values.staff_id
     ) {
+      // Clear externally fetched slot state when its query becomes invalid.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setAvailableSlots([]);
       setLoadingSlots(false);
       setSlotError(null);

@@ -543,6 +543,14 @@ async function ensureAppointments({
 
     if (!client?.isActive || !serviceId || !staffId || !duration) continue;
 
+    // Match the demo working-hours setup and the database booking invariants.
+    if (status === "confirmed") {
+      const day = new Date(`${date}T12:00:00+03:00`).getUTCDay();
+      const opens = combineDateAndTime(date, day === 6 ? "10:00" : "09:00");
+      const closes = combineDateAndTime(date, day === 6 ? "17:00" : "18:00");
+      if (day === 0 || startAt <= today || startAt < opens || endAt > closes) continue;
+    }
+
     planned.push({
       org_id: orgId,
       client_id: client.id,

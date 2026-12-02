@@ -217,6 +217,12 @@ Kurallar:
 
 ## Public Booking
 
+Public randevu oluşturulmadan önce e-posta adresine gönderilen 6 haneli kod doğrulanır.
+Kod 10 dakika geçerli, tek kullanımlık ve en fazla 5 hatalı denemeye açıktır; müşteri hesabı oluşturmaz.
+Mevcut müşteriye yalnızca doğrulanan e-posta üzerinden bağlanılır; tek başına telefon eşleşmesi yeterli değildir.
+Randevu yazma RPC'leri yalnızca server-side service-role tarafından çağrılır.
+Çalışma saatleri, hizmet süresi ve personel/işletme ilişkileri veritabanında da doğrulanır.
+
 Public URL formatı:
 
 ```txt
@@ -308,7 +314,7 @@ Ayrıntı için:
 
 Henüz aktif özellik gibi sunulmaması gereken V2 başlıkları:
 
-- Email doğrulama iyileştirmeleri
+- SMS doğrulaması ve hesap e-postası doğrulama deneyimi iyileştirmeleri (public booking e-posta kodu mevcut)
 - İşletmeye özel tema/renk/logo özelleştirme
 - Web Push / PWA notifications
 - Google/Outlook Calendar integration

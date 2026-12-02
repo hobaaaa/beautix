@@ -55,6 +55,7 @@ export async function verifyTurnstileToken({
   try {
     const response = await fetch(TURNSTILE_VERIFY_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(8_000),
       headers: {
         "Content-Type": "application/json",
       },
@@ -66,12 +67,12 @@ export async function verifyTurnstileToken({
     });
     const payload = (await response.json()) as TurnstileVerifyResponse;
 
-    if (!payload.success) {
+    if (!response.ok || !payload.success) {
       console.warn("Turnstile verification failed:", payload["error-codes"]);
       return false;
     }
 
-    if (payload.action && payload.action !== expectedAction) {
+    if (payload.action !== expectedAction) {
       console.warn("Turnstile action mismatch.");
       return false;
     }

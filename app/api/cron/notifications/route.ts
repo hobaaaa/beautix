@@ -18,6 +18,7 @@ type SupabaseAdminClient = ReturnType<typeof createSupabaseAdminClient>;
 
 type ClaimedNotificationJob = {
   id: string;
+  claim_token: string;
   org_id: string;
   appointment_id: string;
   client_id: string;
@@ -79,8 +80,7 @@ type ProcessResult =
       errorMessage: string;
     };
 
-const MAX_NOTIFICATION_ATTEMPTS = 2;
-const RETRY_DELAY_MINUTES = 5;
+export const maxDuration = 60;
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ success: false, error }, { status });
@@ -110,10 +110,9 @@ function clientDisplayName(client: ClientRow) {
 }
 
 function safeErrorMessage(error: unknown) {
-  const message =
-    error instanceof Error ? error.message : String(error ?? "Bilinmeyen hata");
-
-  return message.slice(0, 500);
+  const message = error instanceof Error ? error.message : "";
+  return /^(non_retryable:)?[a-z_]+(?::\d{3})?$/.test(message)
+    ? message.slice(0, 100) : "notification_system_error";
 }
 
 function normalizeNotificationLocale(value: string | null | undefined): Locale {
@@ -126,18 +125,7 @@ function isNonRetryableError(value: string) {
   return value.startsWith("non_retryable:");
 }
 
-function hasReachedMaxAttempts(job: ClaimedNotificationJob) {
-  return job.attempt_count + 1 >= MAX_NOTIFICATION_ATTEMPTS;
-}
-
-function shouldRetryNotificationError(
-  job: ClaimedNotificationJob,
-  errorMessage: string,
-) {
-  return !isNonRetryableError(errorMessage) && !hasReachedMaxAttempts(job);
-}
-
-async function insertNotificationLog({
+async function finishJob({
   supabase,
   job,
   status,
@@ -152,86 +140,16 @@ async function insertNotificationLog({
   providerMessageId?: string | null;
   errorMessage?: string | null;
 }) {
-  const { error } = await supabase.from("notification_logs").insert({
-    org_id: job.org_id,
-    notification_job_id: job.id,
-    appointment_id: job.appointment_id,
-    client_id: job.client_id,
-    type: job.type,
-    channel: "email",
-    provider: "resend",
-    status,
-    attempt_number: job.attempt_count + 1,
-    recipient,
-    provider_message_id: providerMessageId,
-    error_message: errorMessage,
+  const { data, error } = await supabase.rpc("finish_notification_job", {
+    p_job_id: job.id,
+    p_claim_token: job.claim_token,
+    p_outcome: status,
+    p_recipient: recipient,
+    p_provider_message_id: providerMessageId,
+    p_error: errorMessage,
   });
-
-  if (error) {
-    console.error("Notification log insert failed:", {
-      jobId: job.id,
-      status,
-      error,
-    });
-  }
-}
-
-async function markJobFailed(
-  supabase: SupabaseAdminClient,
-  job: ClaimedNotificationJob,
-  error: unknown,
-) {
-  await supabase
-    .from("notification_jobs")
-    .update({
-      status: "failed",
-      attempt_count: job.attempt_count + 1,
-      last_error: safeErrorMessage(error),
-      processed_at: new Date().toISOString(),
-    })
-    .eq("id", job.id);
-}
-
-async function scheduleJobRetry(
-  supabase: SupabaseAdminClient,
-  job: ClaimedNotificationJob,
-  errorMessage: string,
-) {
-  const scheduledFor = new Date(
-    Date.now() + RETRY_DELAY_MINUTES * 60 * 1000,
-  ).toISOString();
-
-  const { error } = await supabase
-    .from("notification_jobs")
-    .update({
-      status: "pending",
-      attempt_count: job.attempt_count + 1,
-      scheduled_for: scheduledFor,
-      processed_at: null,
-      last_error: errorMessage,
-    })
-    .eq("id", job.id);
-
-  if (error) {
-    console.error("Notification retry scheduling failed:", {
-      jobId: job.id,
-      error,
-    });
-
-    await markJobFailed(supabase, job, errorMessage);
-    throw error;
-  }
-}
-
-async function markJobSent(supabase: SupabaseAdminClient, jobId: string) {
-  await supabase
-    .from("notification_jobs")
-    .update({
-      status: "sent",
-      last_error: null,
-      processed_at: new Date().toISOString(),
-    })
-    .eq("id", jobId);
+  if (error || !["sent", "pending", "failed"].includes(data)) throw new Error("notification_finalize_failed");
+  return data as "sent" | "pending" | "failed";
 }
 
 async function sendEmailWithResend({
@@ -248,11 +166,12 @@ async function sendEmailWithResend({
   const apiKey = process.env.RESEND_API_KEY;
 
   if (!apiKey) {
-    throw new Error("RESEND_API_KEY is missing.");
+    throw new Error("notification_config_missing");
   }
 
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
+    signal: AbortSignal.timeout(8_000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -279,17 +198,14 @@ async function sendEmailWithResend({
   }
 
   if (!response.ok) {
-    const message =
-      json?.message ??
-      json?.error ??
-      `Resend request failed with status ${response.status}.`;
+    const message = `resend_http_error:${response.status}`;
 
     if (response.status === 429 || response.status >= 500) {
       throw new Error(message);
     }
 
     if (response.status >= 400 && response.status < 500) {
-      throw new Error(`non_retryable:resend_client_error:${message}`);
+      throw new Error(`non_retryable:resend_client_error:${response.status}`);
     }
 
     throw new Error(message);
@@ -312,8 +228,12 @@ async function getNotificationData(
     .eq("client_id", job.client_id)
     .maybeSingle<AppointmentRow>();
 
-  if (appointmentError || !appointment) {
+  if (appointmentError) throw new Error("notification_database_error");
+  if (!appointment) {
     throw new Error("non_retryable:appointment_not_found");
+  }
+  if (appointment.status !== "confirmed") {
+    throw new Error("non_retryable:appointment_not_confirmed");
   }
 
   const [
@@ -341,15 +261,16 @@ async function getNotificationData(
       .maybeSingle<StaffRow>(),
   ]);
 
-  if (clientError || !client) {
+  if (clientError || serviceError || staffError) throw new Error("notification_database_error");
+  if (!client) {
     throw new Error("non_retryable:client_not_found");
   }
 
-  if (serviceError || !service) {
+  if (!service) {
     throw new Error("non_retryable:service_not_found");
   }
 
-  if (staffError || !staff) {
+  if (!staff) {
     throw new Error("non_retryable:staff_not_found");
   }
 
@@ -384,7 +305,7 @@ async function getBusinessRecipientEmail(
   );
 
   if (error) {
-    throw new Error("non_retryable:business_email_missing");
+    throw new Error("notification_database_error");
   }
 
   return typeof data === "string" && data.includes("@") ? data : null;
@@ -546,7 +467,7 @@ async function processNotificationJob(
     return processBusinessBookingNotificationJob(supabase, job);
   }
 
-  throw new Error(`non_retryable:unsupported_notification_type:${job.type}`);
+  throw new Error("non_retryable:unsupported_notification_type");
 }
 
 export async function POST(request: NextRequest) {
@@ -560,7 +481,7 @@ export async function POST(request: NextRequest) {
   try {
     const supabase = createSupabaseAdminClient();
     const { data, error } = await supabase.rpc("claim_due_notification_jobs", {
-      batch_size: 50,
+      batch_size: 5,
     });
 
     if (error) {
@@ -572,64 +493,41 @@ export async function POST(request: NextRequest) {
     let sentCount = 0;
     let retryScheduledCount = 0;
     let failedCount = 0;
+    let persistenceFailed = false;
 
     for (const job of jobs) {
+      let result: ProcessResult;
       try {
-        const result = await processNotificationJob(supabase, job);
-
-        if (result.status === "sent") {
-          await markJobSent(supabase, job.id);
-          await insertNotificationLog({
-            supabase,
-            job,
-            status: "sent",
-            recipient: result.recipient,
-            providerMessageId: result.providerMessageId,
-          });
-          sentCount += 1;
-          continue;
-        }
-
-        await markJobFailed(supabase, job, result.errorMessage);
-        await insertNotificationLog({
-          supabase,
-          job,
-          status: "skipped",
-          recipient: result.recipient,
-          errorMessage: result.errorMessage,
-        });
-        failedCount += 1;
+        result = await processNotificationJob(supabase, job);
       } catch (jobError) {
         const errorMessage = safeErrorMessage(jobError);
-        const retryable = shouldRetryNotificationError(job, errorMessage);
-
-        console.error("Notification job processing failed:", {
-          jobId: job.id,
-          type: job.type,
-          error: errorMessage,
-        });
-
-        if (retryable) {
-          try {
-            await scheduleJobRetry(supabase, job, errorMessage);
-            retryScheduledCount += 1;
-          } catch {
-            failedCount += 1;
-          }
-        } else {
-          await markJobFailed(supabase, job, errorMessage);
-          failedCount += 1;
+        try {
+          const state = await finishJob({ supabase, job,
+            status: isNonRetryableError(errorMessage) ? "skipped" : "failed",
+            recipient: null, errorMessage });
+          if (state === "pending") retryScheduledCount += 1;
+          else failedCount += 1;
+        } catch {
+          persistenceFailed = true;
+          console.error("Notification result persistence failed", { jobId: job.id });
         }
-
-        await insertNotificationLog({
-          supabase,
-          job,
-          status: isNonRetryableError(errorMessage) ? "skipped" : "failed",
-          recipient: null,
-          errorMessage,
-        });
+        continue;
+      }
+      // A database failure after delivery must not be treated as a send failure/retry.
+      try {
+        const state = await finishJob({ supabase, job, status: result.status,
+          recipient: result.recipient,
+          providerMessageId: result.status === "sent" ? result.providerMessageId : null,
+          errorMessage: result.status === "skipped" ? result.errorMessage : null });
+        if (state === "sent") sentCount += 1;
+        else failedCount += 1;
+      } catch {
+        persistenceFailed = true;
+        console.error("Notification result persistence failed", { jobId: job.id });
       }
     }
+
+    if (persistenceFailed) return jsonError("Notification result persistence failed; recovery will close expired leases.", 503);
 
     return NextResponse.json({
       success: true,

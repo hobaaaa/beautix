@@ -8,6 +8,7 @@ import {
 } from "@/lib/public-booking/guest-booking-schema";
 import { TurnstileWidget } from "@/components/security/TurnstileWidget";
 import { readApiErrorMessage } from "@/lib/api/client-response";
+import { verificationMessages } from "@/lib/public-booking/verification-messages";
 import type { Locale } from "@/lib/i18n/constants";
 import type { PublicBookingMessages } from "@/lib/i18n/public-booking";
 import Link from "next/link";
@@ -122,6 +123,10 @@ export function GuestBookingForm({
   messages,
 }: GuestBookingFormProps) {
   const router = useRouter();
+  const verification = verificationMessages(locale);
+  const [challengeId, setChallengeId] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
+  const [isSendingVerification, setIsSendingVerification] = useState(false);
   const [values, setValues] = useState<GuestBookingFormValues>(initialValues);
   const [validatedValues, setValidatedValues] =
     useState<GuestBookingFormValues | null>(null);
@@ -170,6 +175,8 @@ export function GuestBookingForm({
   }
 
   function handleEdit() {
+    setChallengeId("");
+    setVerificationCode("");
     if (validatedValues) {
       setValues(validatedValues);
     }
@@ -178,8 +185,41 @@ export function GuestBookingForm({
     setSubmitError(null);
   }
 
+  async function sendVerification() {
+    if (!validatedValues || isSubmitting) return;
+    setIsSendingVerification(true);
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setMessage(null);
+    try {
+      const response = await fetch("/api/public/bookings/verification", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...bookingSelection, ...validatedValues, locale, website, startedAt, turnstileToken }),
+      });
+      if (!response.ok) {
+        setSubmitError(await readApiErrorMessage(response, verification.unavailable));
+        return;
+      }
+      const payload = await response.json();
+      setChallengeId(payload.challengeId);
+      setVerificationCode("");
+      setMessage(verification.sent);
+    } catch {
+      setSubmitError(messages.networkError);
+    } finally {
+      setIsSendingVerification(false);
+      setTurnstileToken("");
+      setTurnstileResetKey(current => current + 1);
+      setIsSubmitting(false);
+    }
+  }
+
   async function handleConfirm() {
     if (!validatedValues || isSubmitting) return;
+    if (!challengeId || !/^\d{6}$/.test(verificationCode)) {
+      setSubmitError(verification.required);
+      return;
+    }
 
     if (!turnstileToken && process.env.NODE_ENV === "production") {
       setSubmitError(messages.securityRequired);
@@ -203,6 +243,8 @@ export function GuestBookingForm({
           website,
           startedAt,
           turnstileToken,
+          challengeId,
+          verificationCode,
         }),
       });
 
@@ -292,8 +334,25 @@ export function GuestBookingForm({
           </div>
         ) : null}
 
+        <div className="space-y-3 rounded-2xl border p-4">
+          <p className="text-sm text-muted-foreground">{verification.required}</p>
+          <button type="button" onClick={sendVerification}
+            disabled={isSubmitting || (!turnstileToken && process.env.NODE_ENV === "production")}
+            className="min-h-11 rounded-xl border px-4 py-2 text-sm font-semibold disabled:opacity-50">
+            {isSendingVerification ? verification.sending : challengeId ? verification.resend : verification.send}
+          </button>
+          {challengeId ? <div className="space-y-2">
+            <label htmlFor="verification-code" className="block text-sm">{verification.code}</label>
+            <input id="verification-code" value={verificationCode} maxLength={6} inputMode="numeric" autoComplete="one-time-code"
+              onChange={event => setVerificationCode(event.target.value.replace(/\D/g, ""))}
+              className="min-h-11 w-full rounded-xl border bg-background px-4 py-3 text-base" />
+          </div> : null}
+        </div>
+
         <TurnstileWidget
           action="public_booking"
+          loadFailedMessage={messages.securityFailed}
+          pendingMessage={messages.securityRequired}
           token={turnstileToken}
           onTokenChange={handleTurnstileToken}
           resetKey={turnstileResetKey}
@@ -313,11 +372,12 @@ export function GuestBookingForm({
             onClick={handleConfirm}
             disabled={
               isSubmitting ||
+              !challengeId || verificationCode.length !== 6 ||
               (!turnstileToken && process.env.NODE_ENV === "production")
             }
             className="inline-flex min-h-11 flex-1 items-center justify-center rounded-2xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isSubmitting ? messages.creatingAppointment : messages.createAppointment}
+            {isSubmitting && !isSendingVerification ? messages.creatingAppointment : messages.createAppointment}
           </button>
         </div>
       </div>

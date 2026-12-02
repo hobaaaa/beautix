@@ -274,10 +274,14 @@ export async function PATCH(
       })
       .eq("id", id)
       .eq("org_id", orgId)
+      .eq("status", "confirmed")
       .select("id")
       .single();
 
     if (error) {
+      if (error.code === "55P03") {
+        return NextResponse.json({ success: false, error: "Bildirim işleniyor. Lütfen kısa süre sonra tekrar deneyin." }, { status: 409 });
+      }
       if (isOverlapConstraintError(error)) {
         return NextResponse.json(
           { success: false, error: APPOINTMENT_RACE_CONDITION_MESSAGE },

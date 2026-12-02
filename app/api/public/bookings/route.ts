@@ -3,7 +3,7 @@ import {
   getPublicOrganizationBySlug,
 } from "@/app/book/[slug]/queries";
 import { apiError } from "@/lib/api/error-response";
-import { isOverlapConstraintError } from "@/lib/appointments/booking-validation";
+import { isOverlapConstraintError, isValidUuid } from "@/lib/appointments/booking-validation";
 import { isLocale } from "@/lib/i18n/constants";
 import { getPublicBookingMessages } from "@/lib/i18n/public-booking";
 import {
@@ -18,7 +18,8 @@ import {
 } from "@/lib/public-booking/rate-limit";
 import { verifyTurnstileToken } from "@/lib/security/turnstile";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { bookingContactHash, bookingVerificationHash } from "@/lib/public-booking/verification";
+import { verificationMessages } from "@/lib/public-booking/verification-messages";
 import { NextRequest, NextResponse } from "next/server";
 
 type PublicBookingBody = Partial<GuestBookingFormValues> & {
@@ -31,6 +32,8 @@ type PublicBookingBody = Partial<GuestBookingFormValues> & {
   startedAt?: string;
   locale?: string;
   turnstileToken?: string;
+  challengeId?: string;
+  verificationCode?: string;
 };
 
 function getFirstValidationError(
@@ -121,66 +124,6 @@ async function checkPublicBookingRateLimit({
   return allowed;
 }
 
-async function recordPublicBookingSuccessAttempt({
-  orgId,
-  ipHash,
-  contactHashes,
-}: {
-  orgId: string;
-  ipHash: string;
-  contactHashes: string[];
-}) {
-  const rows = contactHashes.map((contactHash) => ({
-    org_id: orgId,
-    ip_hash: ipHash,
-    contact_hash: contactHash,
-    outcome: "success",
-  }));
-
-  if (rows.length === 0) {
-    return;
-  }
-
-  try {
-    const supabase = createSupabaseAdminClient();
-    const { error } = await supabase.from("public_booking_attempts").insert(rows);
-
-    if (error) {
-      console.error("Public booking success attempt log failed:", error.code);
-    }
-  } catch {
-    console.error("Public booking success attempt log failed.");
-  }
-}
-
-async function updatePublicBookingNotificationLocale({
-  appointmentId,
-  locale,
-}: {
-  appointmentId: string;
-  locale: string | undefined;
-}) {
-  if (!locale) {
-    return;
-  }
-
-  try {
-    const supabase = createSupabaseAdminClient();
-    const { error } = await supabase
-      .from("notification_jobs")
-      .update({ locale })
-      .eq("appointment_id", appointmentId);
-
-    if (error) {
-      console.error("Public booking notification locale update failed:", {
-        code: error.code,
-      });
-    }
-  } catch {
-    console.error("Public booking notification locale update failed.");
-  }
-}
-
 export async function POST(request: NextRequest) {
   let body: PublicBookingBody;
   const contentLength = Number(request.headers.get("content-length") ?? "0");
@@ -190,13 +133,20 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    body = (await request.json()) as PublicBookingBody;
+    const text = await request.text();
+    if (text.length > 20_000) return apiError(getPublicBookingMessages().requestTooLarge, 413);
+    body = JSON.parse(text) as PublicBookingBody;
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
   } catch {
     return apiError(getPublicBookingMessages().badRequest, 400, "BAD_REQUEST");
   }
 
   const locale = isLocale(body.locale) ? body.locale : undefined;
   const t = getPublicBookingMessages(locale);
+  if (typeof body.challengeId !== "string" || !isValidUuid(body.challengeId) ||
+    typeof body.verificationCode !== "string" || !/^\d{6}$/.test(body.verificationCode)) {
+    return apiError(verificationMessages(locale).required, 400, "BAD_REQUEST");
+  }
   const slug = typeof body.slug === "string" ? body.slug : "";
   const serviceId = typeof body.serviceId === "string" ? body.serviceId : "";
   const staffId = typeof body.staffId === "string" ? body.staffId : "";
@@ -298,8 +248,8 @@ export async function POST(request: NextRequest) {
     return apiError(t.invalidSlotDescription, 409, "CONFLICT");
   }
 
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.rpc("create_public_booking", {
+  const supabase = createSupabaseAdminClient();
+  const { data, error } = await supabase.rpc("create_verified_public_booking", {
     p_public_slug: bookingConfirmation.organization.public_slug,
     p_service_id: bookingConfirmation.selectedService.id,
     p_staff_id: bookingConfirmation.selectedStaff.id,
@@ -310,6 +260,12 @@ export async function POST(request: NextRequest) {
     p_phone: guestValidation.values.phone,
     p_email: guestValidation.values.email,
     p_notes: guestValidation.values.notes,
+    p_challenge_id: body.challengeId,
+    p_code_hash: bookingVerificationHash(rateLimitSecret, "code", `${body.challengeId}:${body.verificationCode}`),
+    p_contact_hash: bookingContactHash(rateLimitSecret, guestValidation.values.email, guestValidation.values.phone),
+    p_ip_hash: ipHash,
+    p_contact_hashes: contactHashes,
+    p_locale: locale ?? null,
   });
 
   if (error) {
@@ -329,6 +285,11 @@ export async function POST(request: NextRequest) {
     return apiError(t.createFailed, 500, "SERVER_ERROR");
   }
 
+  if (data?.[0]?.error_code === "verification_failed") {
+    return apiError(verificationMessages(locale).invalid, 422, "VALIDATION_ERROR");
+  }
+  if (data?.[0]?.error_code === "rate_limit") return rateLimitErrorResponse(t.rateLimit);
+
   const bookingId =
     Array.isArray(data) && typeof data[0]?.appointment_id === "string"
       ? data[0].appointment_id
@@ -338,17 +299,6 @@ export async function POST(request: NextRequest) {
     console.error("Public booking create returned empty result.");
     return apiError(t.createFailed, 500, "SERVER_ERROR");
   }
-
-  await recordPublicBookingSuccessAttempt({
-    orgId: organization.id,
-    ipHash,
-    contactHashes,
-  });
-
-  await updatePublicBookingNotificationLocale({
-    appointmentId: bookingId,
-    locale,
-  });
 
   return NextResponse.json(
     {
