@@ -583,26 +583,7 @@ export async function getCustomerAppointments(): Promise<CustomerAppointmentsDat
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: activeClient, error: clientError } = await supabase
-    .from("clients")
-    .select("id")
-    .eq("id", context.selectedOrganization.client_id)
-    .eq("org_id", context.selectedOrganization.org_id)
-    .eq("is_active", true)
-    .maybeSingle();
-
-  if (clientError) {
-    throw clientError;
-  }
-
-  if (!activeClient) {
-    return {
-      context,
-      activeClient: null,
-      upcomingAppointments: [],
-      pastAppointments: [],
-    };
-  }
+  const activeClient = { id: context.selectedOrganization.client_id };
 
   const nowIso = new Date().toISOString();
   const selectFields = `

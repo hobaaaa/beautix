@@ -59,15 +59,9 @@ export async function POST(request: NextRequest) {
     return apiError(invalidLoginMessage, 401, "UNAUTHORIZED");
   }
 
-  const { data: client, error: clientError } = await supabase
-    .from("clients")
-    .select("id")
-    .eq("user_id", data.user.id)
-    .eq("is_active", true)
-    .limit(1)
-    .maybeSingle();
+  const { data: clients, error: clientError } = await supabase.rpc("link_customer_clients");
 
-  if (clientError || !client) {
+  if (clientError || !clients?.length) {
     await supabase.auth.signOut();
     return apiError(
       locale === "en"

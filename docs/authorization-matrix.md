@@ -1,0 +1,19 @@
+# Phase 1.6 Authorization Matrix
+
+This matrix describes the intended database boundary after the prepared hardening migration. Production permissions must be verified in staging before release.
+
+| Actor | Appointments: read | Appointments: create | Appointments: update/delete | Clients: read | Clients: write |
+| --- | --- | --- | --- | --- | --- |
+| Anonymous | Denied on direct table access; public booking remains through server endpoint and service-only RPC. | Denied. | Denied. | Denied on direct table access. | Denied. |
+| Authenticated customer | Own appointments only, guarded through a SECURITY DEFINER client-ownership predicate; customer cancellation RPC remains supported. | Own active client only; confirmed status, null notes, active same-organization service/staff and valid mapping. Hidden related-table RLS does not invalidate this check. | Cancellation only through validated RPC (or an equivalent constrained direct transition if legacy policy permits); tenant and other fields remain unchanged. | No direct `clients` table rows or columns. `link_customer_clients()` returns only org/client IDs, display name and own email. Internal notes, address and birth date remain inaccessible. | Direct table update denied. Linking is via SECURITY DEFINER RPC only, with non-empty email confirmed by `auth.users.email_confirmed_at` and matching the current Auth email. |
+| Organization member | Rows permitted by membership in the row's organization. | Operational creation within the member organization; trigger validates client, service and staff all belong to the appointment organization. | Existing operational lifecycle, rescheduling, and supported client management, within the same tenant. Deletion remains membership-only where existing policy permits it. | Rows in member organizations, including business-only fields. | Existing operational create/update/delete paths within member organizations; tenant/id mutation blocked. |
+| Trusted `service_role` | Trusted server-only access. | Existing server-only public booking and notification flows; appointment references must still resolve to the same organization. | Existing server-only workflows; appointment tenant reassignment and mismatched relationships remain forbidden by the guard. | Trusted server-only access. | Existing server-only flows; client and appointment tenant identity is immutable on update. Never expose this role in browser code. |
+| Database operator / SQL Editor | Explicit trusted database operation, not an application session. | Maintenance writes are permitted only after the same appointment tenant relationship checks. | Maintenance allowed; appointment organization cannot be reassigned. | Administrative maintenance access. | Maintenance allowed; client/appointment tenant identity cannot be mutated by UPDATE. |
+
+## Important distinctions
+
+- RLS policies control row authorization; triggers constrain field-level transitions that broad table grants cannot express safely for both customers and administrators sharing the `authenticated` role. Customers cannot select the base `clients` row because RLS cannot hide columns such as internal `notes`.
+- Public booking visitors do not receive direct table access. They use the API route, which validates Turnstile, rate limits, and email proof before service-only RPC execution.
+- `cancel_customer_appointment` remains the supported customer cancellation API. The trigger also protects against a direct authenticated database request bypassing that API.
+- Customer profile reads use only the fields returned by the linking RPC; there is no profile-edit operation. `clients.notes`, address and birth date are excluded from the customer path.
+- Existing organization members are treated as operational administrators because the inspected app and supplied membership helper identify membership, not a separate role model. This phase does not add RBAC.
