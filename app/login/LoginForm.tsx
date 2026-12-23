@@ -160,6 +160,12 @@ export function LoginForm({ locale }: { locale?: Locale }) {
             </Link>
           </div>
 
+          <div className="text-center text-sm">
+            <Link href={`/${locale ?? "tr"}/trial`} className="text-blue-400 hover:text-blue-300">
+              {locale === "en" ? "Start a 14-day free trial" : "14 günlük ücretsiz denemeye başla"}
+            </Link>
+          </div>
+
           <div className="border-t border-white/10 pt-4 text-center text-sm">
             <Link
               href={locale ? `/${locale}` : "/"}
