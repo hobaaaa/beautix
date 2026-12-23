@@ -74,9 +74,27 @@ export async function AdminLayoutContent({
   };
   let userEmail = "";
   let userId = "";
+  let accessNotice = "";
+  let readOnly = false;
 
   try {
-    const { user } = await getCurrentOrgContext("admin-layout");
+    const { user, supabase, orgId } = await getCurrentOrgContext("admin-layout");
+    const { data: access, error: accessError } = await supabase
+      .rpc("get_organization_access", { p_org_id: orgId })
+      .maybeSingle<{ access_state: string; access_ends_at: string | null; can_write: boolean }>();
+    if (accessError && accessError.code !== "PGRST202") {
+      throw new Error("Organization access could not be loaded", { cause: accessError });
+    }
+    if (access?.access_state === "read_only") {
+      readOnly = true;
+      accessNotice = localePrefix === "en"
+        ? "Your trial or subscription has ended. You can view your existing records. Contact Artexo to restore editing access."
+        : "Denemeniz veya aboneliğiniz sona erdi. Mevcut kayıtlarınızı görüntüleyebilirsiniz. Düzenleme erişimini açmak için Artexo ile iletişime geçin.";
+    } else if (access?.access_state === "trial_active" && access.access_ends_at) {
+      const end = new Intl.DateTimeFormat(localePrefix === "en" ? "en" : "tr", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Istanbul" })
+        .format(new Date(access.access_ends_at));
+      accessNotice = localePrefix === "en" ? `Your trial ends on ${end} (Istanbul time).` : `Denemeniz ${end} tarihinde sona erecek (İstanbul saati).`;
+    }
     userEmail = user.email ?? "";
     userId = user.id;
   } catch (error) {
@@ -146,7 +164,14 @@ export async function AdminLayoutContent({
             </div>
           </nav>
         </aside>
-        <main className="safe-bottom min-w-0 px-3 py-4 sm:px-4 md:p-6">{children}</main>
+        <main className="safe-bottom min-w-0 px-3 py-4 sm:px-4 md:p-6">
+          {accessNotice ? (
+            <div role="status" className={readOnly ? "mb-4 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950" : "mb-4 rounded-lg border bg-muted p-3 text-sm"}>
+              {accessNotice}
+            </div>
+          ) : null}
+          {children}
+        </main>
       </div>
     </div>
   );
