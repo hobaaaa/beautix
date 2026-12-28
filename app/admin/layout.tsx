@@ -13,6 +13,7 @@ import {
 } from "@/lib/i18n/admin";
 import type { Locale } from "@/lib/i18n/constants";
 import Link from "next/link";
+import { paytrConfig } from "@/lib/paytr";
 import { redirect } from "next/navigation";
 import { MobileAdminNav } from "./MobileAdminNav";
 import { UserMenu } from "./UserMenu";
@@ -76,6 +77,7 @@ export async function AdminLayoutContent({
   let userId = "";
   let accessNotice = "";
   let readOnly = false;
+  let billing = false;
 
   try {
     const { user, supabase, orgId } = await getCurrentOrgContext("admin-layout");
@@ -94,6 +96,11 @@ export async function AdminLayoutContent({
       const end = new Intl.DateTimeFormat(localePrefix === "en" ? "en" : "tr", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Istanbul" })
         .format(new Date(access.access_ends_at));
       accessNotice = localePrefix === "en" ? `Your trial ends on ${end} (Istanbul time).` : `Denemeniz ${end} tarihinde sona erecek (İstanbul saati).`;
+    }
+    if (paytrConfig() && access && access.access_state !== "legacy") {
+      const { data: member } = await supabase.from("org_members").select("role")
+        .eq("org_id", orgId).eq("user_id", user.id).eq("role", "admin").maybeSingle();
+      billing = !!member;
     }
     userEmail = user.email ?? "";
     userId = user.id;
@@ -165,6 +172,9 @@ export async function AdminLayoutContent({
           </nav>
         </aside>
         <main className="safe-bottom min-w-0 px-3 py-4 sm:px-4 md:p-6">
+          {billing && <Link className="mb-4 inline-block rounded border px-3 py-2 text-sm" href={getAdminHref("/billing", localePrefix ?? "tr")}>
+            {localePrefix === "en" ? "Manage subscription" : "Aboneliği yönet"}
+          </Link>}
           {accessNotice ? (
             <div role="status" className={readOnly ? "mb-4 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950" : "mb-4 rounded-lg border bg-muted p-3 text-sm"}>
               {accessNotice}
